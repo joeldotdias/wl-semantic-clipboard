@@ -1,4 +1,8 @@
-use std::sync::Mutex;
+use std::{
+    io::{self, Read},
+    os::fd::{AsFd, BorrowedFd},
+    sync::Mutex,
+};
 
 use anyhow::{Context, Result};
 use wayland_client::{
@@ -18,6 +22,13 @@ use wayland_protocols_wlr::data_control::v1::client::{
 };
 
 type MimeTypes = Mutex<Vec<String>>;
+
+const PREFERRED: [&str; 4] = [
+    "text/plain;charset=utf-8",
+    "UTF8_STRING",
+    "text/plain",
+    "image/png",
+];
 
 #[derive(Default)]
 struct State {
@@ -49,12 +60,17 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for State {
         device: &ExtDataControlDeviceV1,
         event: ext_data_control_device_v1::Event,
         _: &(),
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
             ext_data_control_device_v1::Event::Selection { id: Some(offer) } => {
-                print_mime_types(&offer);
+                if let Some(mime) = pick_mime_type(&offer) {
+                    match read_offer(conn, |fd| offer.receive(mime.clone(), fd)) {
+                        Ok(bytes) => println!("{mime}: {} bytes", bytes.len()),
+                        Err(error) => eprintln!("couldn't read {mime}: {error:#}"),
+                    }
+                }
                 offer.destroy();
             }
             ext_data_control_device_v1::Event::Selection { id: None } => {
@@ -99,12 +115,17 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
         device: &ZwlrDataControlDeviceV1,
         event: zwlr_data_control_device_v1::Event,
         _: &(),
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
             zwlr_data_control_device_v1::Event::Selection { id: Some(offer) } => {
-                print_mime_types(&offer);
+                if let Some(mime) = pick_mime_type(&offer) {
+                    match read_offer(conn, |fd| offer.receive(mime.clone(), fd)) {
+                        Ok(bytes) => println!("{mime}: {} bytes", bytes.len()),
+                        Err(error) => eprintln!("couldn't read {mime}: {error:#}"),
+                    }
+                }
                 offer.destroy();
             }
             zwlr_data_control_device_v1::Event::Selection { id: None } => {
@@ -142,10 +163,23 @@ impl Dispatch<ZwlrDataControlOfferV1, MimeTypes> for State {
     }
 }
 
-fn print_mime_types(offer: &impl Proxy) {
-    if let Some(mime_types) = offer.data::<MimeTypes>() {
-        println!("selection: {:?}", mime_types.lock().unwrap())
-    }
+fn pick_mime_type(offer: &impl Proxy) -> Option<String> {
+    let offered = offer.data::<MimeTypes>()?.lock().unwrap();
+    PREFERRED
+        .iter()
+        .find(|&&wanted| offered.iter().any(|mime| mime == wanted))
+        .map(|&mime| mime.to_owned())
+}
+
+fn read_offer(conn: &Connection, request: impl FnOnce(BorrowedFd<'_>)) -> Result<Vec<u8>> {
+    let (mut reader, writer) = io::pipe()?;
+    request(writer.as_fd());
+    conn.flush()?;
+    drop(writer);
+
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub fn watch() -> Result<()> {
