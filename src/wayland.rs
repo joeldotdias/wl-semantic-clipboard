@@ -51,117 +51,74 @@ delegate_noop!(State: ignore WlSeat);
 delegate_noop!(State: ExtDataControlManagerV1);
 delegate_noop!(State: ZwlrDataControlManagerV1);
 
-// might look into putting these in a macro everything in these two impls
-// is basically the same
-
-impl Dispatch<ExtDataControlDeviceV1, ()> for State {
-    fn event(
-        state: &mut Self,
-        device: &ExtDataControlDeviceV1,
-        event: ext_data_control_device_v1::Event,
-        _: &(),
-        conn: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            ext_data_control_device_v1::Event::Selection { id: Some(offer) } => {
-                if let Some(mime) = pick_mime_type(&offer) {
-                    match read_offer(conn, |fd| offer.receive(mime.clone(), fd)) {
-                        Ok(bytes) => println!("{mime}: {} bytes", bytes.len()),
-                        Err(error) => eprintln!("couldn't read {mime}: {error:#}"),
+// macros are fun
+macro_rules! impl_data_control {
+    ($device_mod:ident, $device:ident, $offer_mod:ident, $offer:ident) => {
+        impl Dispatch<$device, ()> for State {
+            fn event(
+                state: &mut Self,
+                device: &$device,
+                event: $device_mod::Event,
+                _: &(),
+                conn: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                match event {
+                    $device_mod::Event::Selection { id: Some(offer) } => {
+                        if let Some(mime) = pick_mime_type(&offer) {
+                            match read_offer(conn, |fd| offer.receive(mime.clone(), fd)) {
+                                Ok(bytes) => println!("{mime}: {} bytes", bytes.len()),
+                                Err(error) => eprintln!("couldn't read {mime}: {error:#}"),
+                            }
+                        }
+                        offer.destroy();
                     }
-                }
-                offer.destroy();
-            }
-            ext_data_control_device_v1::Event::Selection { id: None } => {
-                println!("clipboard cleared")
-            }
-
-            // tis not tracked but the offer still has to be freed.
-            ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
-                offer.destroy()
-            }
-            ext_data_control_device_v1::Event::Finished => {
-                device.destroy();
-                state.finished = true;
-            }
-            _ => {}
-        }
-    }
-
-    event_created_child!(State, ExtDataControlDeviceV1, [
-        ext_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ExtDataControlOfferV1, MimeTypes::default())
-    ]);
-}
-
-impl Dispatch<ExtDataControlOfferV1, MimeTypes> for State {
-    fn event(
-        _: &mut Self,
-        _: &ExtDataControlOfferV1,
-        event: ext_data_control_offer_v1::Event,
-        mime_types: &MimeTypes,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event {
-            mime_types.lock().unwrap().push(mime_type);
-        }
-    }
-}
-
-impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
-    fn event(
-        state: &mut Self,
-        device: &ZwlrDataControlDeviceV1,
-        event: zwlr_data_control_device_v1::Event,
-        _: &(),
-        conn: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwlr_data_control_device_v1::Event::Selection { id: Some(offer) } => {
-                if let Some(mime) = pick_mime_type(&offer) {
-                    match read_offer(conn, |fd| offer.receive(mime.clone(), fd)) {
-                        Ok(bytes) => println!("{mime}: {} bytes", bytes.len()),
-                        Err(error) => eprintln!("couldn't read {mime}: {error:#}"),
+                    $device_mod::Event::Selection { id: None } => println!("clipboard cleared"),
+                    // tis not tracked but the offer still has to be freed.
+                    $device_mod::Event::PrimarySelection { id: Some(offer) } => offer.destroy(),
+                    $device_mod::Event::Finished => {
+                        device.destroy();
+                        state.finished = true;
                     }
+                    _ => {}
                 }
-                offer.destroy();
-            }
-            zwlr_data_control_device_v1::Event::Selection { id: None } => {
-                println!("clipboard cleared")
             }
 
-            zwlr_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
-                offer.destroy()
-            }
-            zwlr_data_control_device_v1::Event::Finished => {
-                device.destroy();
-                state.finished = true;
-            }
-            _ => {}
+            event_created_child!(State, $device, [
+                $device_mod::EVT_DATA_OFFER_OPCODE => ($offer, MimeTypes::default())
+            ]);
         }
-    }
 
-    event_created_child!(State, ZwlrDataControlDeviceV1, [
-        zwlr_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ZwlrDataControlOfferV1, MimeTypes::default())
-    ]);
+        impl Dispatch<$offer, MimeTypes> for State {
+            fn event(
+                _: &mut Self,
+                _: &$offer,
+                event: $offer_mod::Event,
+                mime_types: &MimeTypes,
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let $offer_mod::Event::Offer { mime_type } = event {
+                    mime_types.lock().unwrap().push(mime_type);
+                }
+            }
+        }
+    };
 }
 
-impl Dispatch<ZwlrDataControlOfferV1, MimeTypes> for State {
-    fn event(
-        _: &mut Self,
-        _: &ZwlrDataControlOfferV1,
-        event: zwlr_data_control_offer_v1::Event,
-        mime_types: &MimeTypes,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = event {
-            mime_types.lock().unwrap().push(mime_type);
-        }
-    }
-}
+impl_data_control!(
+    ext_data_control_device_v1,
+    ExtDataControlDeviceV1,
+    ext_data_control_offer_v1,
+    ExtDataControlOfferV1
+);
+
+impl_data_control!(
+    zwlr_data_control_device_v1,
+    ZwlrDataControlDeviceV1,
+    zwlr_data_control_offer_v1,
+    ZwlrDataControlOfferV1
+);
 
 fn pick_mime_type(offer: &impl Proxy) -> Option<String> {
     let offered = offer.data::<MimeTypes>()?.lock().unwrap();
