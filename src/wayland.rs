@@ -1,8 +1,4 @@
-use std::{
-    io::{self, Read},
-    os::fd::{AsFd, BorrowedFd},
-    sync::Mutex,
-};
+use std::sync::{Mutex, mpsc};
 
 use anyhow::{Context, Result};
 use wayland_client::{
@@ -21,17 +17,19 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_offer_v1::{self, ZwlrDataControlOfferV1},
 };
 
+use crate::transfer::{self, Transfer};
+
 type MimeTypes = Mutex<Vec<String>>;
 
-const PREFERRED: [&str; 4] = [
-    "text/plain;charset=utf-8",
-    "UTF8_STRING",
-    "text/plain",
-    "image/png",
+const SUPPORTED_FOR_NOW: [&[&str]; 4] = [
+    &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"],
+    &["text/html"],
+    &["text/uri-list"],
+    &["image/png", "image/jpeg", "image/webp", "image/gif"],
 ];
 
-#[derive(Default)]
 struct State {
+    collector: mpsc::Sender<Vec<Transfer>>,
     finished: bool,
 }
 
@@ -65,13 +63,25 @@ macro_rules! impl_data_control {
             ) {
                 match event {
                     $device_mod::Event::Selection { id: Some(offer) } => {
-                        if let Some(mime) = pick_mime_type(&offer) {
-                            match read_offer(conn, |fd| offer.receive(mime.clone(), fd)) {
-                                Ok(bytes) => println!("{mime}: {} bytes", bytes.len()),
-                                Err(error) => eprintln!("couldn't read {mime}: {error:#}"),
-                            }
-                        }
+                        let transfers: Vec<_> = pick_mime_types(&offer)
+                            .into_iter()
+                            .filter_map(|mime| {
+                                match transfer::start_transfer(conn, |fd| offer.receive(mime.clone(), fd)) {
+                                    Ok(reader) => Some(Transfer { mime, reader }),
+                                    Err(err) => {
+                                        eprintln!("couldn't request {mime}: {err:#}");
+                                        None
+                                    }
+                                }
+                            })
+                            .collect();
+
                         offer.destroy();
+
+                        if !transfers.is_empty() && state.collector.send(transfers).is_err() {
+                            eprintln!("collector thread stopped");
+                            state.finished = true;
+                        }
                     }
                     $device_mod::Event::Selection { id: None } => println!("clipboard cleared"),
                     // tis not tracked but the offer still has to be freed.
@@ -120,23 +130,21 @@ impl_data_control!(
     ZwlrDataControlOfferV1
 );
 
-fn pick_mime_type(offer: &impl Proxy) -> Option<String> {
-    let offered = offer.data::<MimeTypes>()?.lock().unwrap();
-    PREFERRED
+fn pick_mime_types(offer: &impl Proxy) -> Vec<String> {
+    let Some(data) = offer.data::<MimeTypes>() else {
+        return Vec::new();
+    };
+    let offered = data.lock().unwrap();
+
+    SUPPORTED_FOR_NOW
         .iter()
-        .find(|&&wanted| offered.iter().any(|mime| mime == wanted))
+        .filter_map(|group| {
+            group
+                .iter()
+                .find(|&&wanted| offered.iter().any(|mime| mime == wanted))
+        })
         .map(|&mime| mime.to_owned())
-}
-
-fn read_offer(conn: &Connection, request: impl FnOnce(BorrowedFd<'_>)) -> Result<Vec<u8>> {
-    let (mut reader, writer) = io::pipe()?;
-    request(writer.as_fd());
-    conn.flush()?;
-    drop(writer);
-
-    let mut bytes = Vec::new();
-    reader.read_to_end(&mut bytes)?;
-    Ok(bytes)
+        .collect()
 }
 
 pub fn watch() -> Result<()> {
@@ -157,7 +165,11 @@ pub fn watch() -> Result<()> {
         manager.get_data_device(&seat, &qh, ());
     }
 
-    let mut state = State::default();
+    let mut state = State {
+        collector: transfer::spawn_collector(),
+        finished: false,
+    };
+
     while !state.finished {
         queue.blocking_dispatch(&mut state)?;
     }
