@@ -1,0 +1,9 @@
+[sqlfluff]
+dialect = sqlite
+
+[sqlfluff:layout:type:data_type]
+spacing_before = align
+align_within = create_table_statement
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = upper

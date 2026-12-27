@@ -17,7 +17,10 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_offer_v1::{self, ZwlrDataControlOfferV1},
 };
 
-use crate::transfer::{self, Transfer};
+use crate::{
+    store::Store,
+    transfer::{self, Transfer},
+};
 
 type MimeTypes = Mutex<Vec<String>>;
 
@@ -166,7 +169,7 @@ pub fn watch() -> Result<()> {
     }
 
     let mut state = State {
-        collector: transfer::spawn_collector(),
+        collector: transfer::spawn_collector(Store::open()?),
         finished: false,
     };
 

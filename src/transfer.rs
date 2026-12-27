@@ -8,6 +8,8 @@ use std::{
 use anyhow::Result;
 use wayland_client::Connection;
 
+use crate::store::Store;
+
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 pub struct Transfer {
@@ -15,9 +17,9 @@ pub struct Transfer {
     pub reader: io::PipeReader,
 }
 
-struct MimeData {
-    mime: String,
-    bytes: Vec<u8>,
+pub struct MimeData {
+    pub mime: String,
+    pub bytes: Vec<u8>,
 }
 
 pub fn start_transfer(
@@ -31,18 +33,16 @@ pub fn start_transfer(
     Ok(reader)
 }
 
-pub fn spawn_collector() -> mpsc::Sender<Vec<Transfer>> {
+pub fn spawn_collector(mut store: Store) -> mpsc::Sender<Vec<Transfer>> {
     let (tx, rx) = mpsc::channel::<Vec<Transfer>>();
 
     thread::spawn(move || {
         for transfers in rx {
             let entry = collect(transfers);
-            for representation in &entry {
-                println!(
-                    "{}: {} bytes",
-                    representation.mime,
-                    representation.bytes.len()
-                );
+            if !entry.is_empty()
+                && let Err(err) = store.save(&entry)
+            {
+                eprintln!("couldn't save entry: {err:#}");
             }
         }
     });
