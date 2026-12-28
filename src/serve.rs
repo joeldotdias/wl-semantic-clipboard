@@ -6,10 +6,10 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop, event_created_child,
-    globals::{GlobalListContents, registry_queue_init},
+    globals::GlobalListContents,
     protocol::{wl_registry, wl_seat::WlSeat},
 };
 use wayland_protocols::ext::data_control::v1::client::{
@@ -25,7 +25,10 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_source_v1::{self, ZwlrDataControlSourceV1},
 };
 
-use crate::transfer::MimeData;
+use crate::{
+    transfer::MimeData,
+    wayland::{self, DataControlManager, Session},
+};
 
 const TEXT_ALIASES: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
 
@@ -137,10 +140,12 @@ pub fn serve(entry: Vec<MimeData>) -> Result<()> {
         }
     }
 
-    let conn = Connection::connect_to_env().context("couldn't connect to wayland")?;
-    let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
+    let Session {
+        mut queue,
+        seat,
+        manager,
+    } = wayland::connect::<State>()?;
     let qh = queue.handle();
-    let seat: WlSeat = globals.bind(&qh, 1..=1, ())?;
 
     macro_rules! set_selection {
         ($manager:ident) => {{
@@ -154,13 +159,9 @@ pub fn serve(entry: Vec<MimeData>) -> Result<()> {
         }};
     }
 
-    if let Ok(manager) = globals.bind::<ExtDataControlManagerV1, _, _>(&qh, 1..=1, ()) {
-        set_selection!(manager);
-    } else {
-        let manager = globals
-            .bind::<ZwlrDataControlManagerV1, _, _>(&qh, 1..=1, ())
-            .context("compositor supports no data-control protocol")?;
-        set_selection!(manager);
+    match manager {
+        DataControlManager::Ext(manager) => set_selection!(manager),
+        DataControlManager::Wlr(manager) => set_selection!(manager),
     }
 
     let mut state = State {

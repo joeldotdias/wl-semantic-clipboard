@@ -2,7 +2,7 @@ use std::sync::{Mutex, mpsc};
 
 use anyhow::{Context, Result};
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, delegate_noop, event_created_child,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_registry, wl_seat::WlSeat},
 };
@@ -30,6 +30,48 @@ const SUPPORTED_FOR_NOW: [&[&str]; 4] = [
     &["text/uri-list"],
     &["image/png", "image/jpeg", "image/webp", "image/gif"],
 ];
+
+pub enum DataControlManager {
+    Ext(ExtDataControlManagerV1),
+    Wlr(ZwlrDataControlManagerV1),
+}
+
+pub struct Session<S> {
+    pub queue: EventQueue<S>,
+    pub seat: WlSeat,
+    pub manager: DataControlManager,
+}
+
+pub fn connect<S>() -> Result<Session<S>>
+where
+    S: Dispatch<wl_registry::WlRegistry, GlobalListContents>
+        + Dispatch<WlSeat, ()>
+        + Dispatch<ExtDataControlManagerV1, ()>
+        + Dispatch<ZwlrDataControlManagerV1, ()>
+        + 'static,
+{
+    let conn = Connection::connect_to_env().context("couldn't connect to wayland")?;
+    let (globals, queue) = registry_queue_init::<S>(&conn)?;
+    let qh = queue.handle();
+    let seat = globals
+        .bind(&qh, 1..=1, ())
+        .context("couldn't bind to wl_seat")?;
+
+    let manager = if let Ok(manager) = globals.bind(&qh, 1..=1, ()) {
+        DataControlManager::Ext(manager)
+    } else {
+        let manager = globals
+            .bind(&qh, 1..=1, ())
+            .context("compositor supports on data-control protocl")?;
+        DataControlManager::Wlr(manager)
+    };
+
+    Ok(Session {
+        queue,
+        seat,
+        manager,
+    })
+}
 
 struct State {
     collector: mpsc::Sender<Vec<Transfer>>,
@@ -151,21 +193,20 @@ fn pick_mime_types(offer: &impl Proxy) -> Vec<String> {
 }
 
 pub fn watch() -> Result<()> {
-    let conn = Connection::connect_to_env().context("couldn't connect to wayland")?;
-    let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
+    let Session {
+        mut queue,
+        seat,
+        manager,
+    } = connect::<State>()?;
     let qh = queue.handle();
 
-    let seat: WlSeat = globals
-        .bind(&qh, 1..=1, ())
-        .context("failed to bind wl_seat")?;
-
-    if let Ok(manager) = globals.bind::<ExtDataControlManagerV1, _, _>(&qh, 1..=1, ()) {
-        manager.get_data_device(&seat, &qh, ());
-    } else {
-        let manager = globals
-            .bind::<ZwlrDataControlManagerV1, _, _>(&qh, 1..=1, ())
-            .context("compositor supports no data-control protocol")?;
-        manager.get_data_device(&seat, &qh, ());
+    match manager {
+        DataControlManager::Ext(manager) => {
+            manager.get_data_device(&seat, &qh, ());
+        }
+        DataControlManager::Wlr(manager) => {
+            manager.get_data_device(&seat, &qh, ());
+        }
     }
 
     let mut state = State {
