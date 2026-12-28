@@ -5,6 +5,11 @@ use rusqlite::{Connection, params};
 
 use crate::transfer::MimeData;
 
+const MIGRATIONS: [&str; 2] = [
+    include_str!("../migrations/001_init.sql"),
+    include_str!("../migrations/002_dedupe.sql"),
+];
+
 pub struct Store {
     // great now i'll be confused between this and wayland client connection
     conn: Connection,
@@ -31,12 +36,10 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
 
         let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version == 0 {
-            conn.execute_batch(concat!(
-                "BEGIN;",
-                include_str!("../migrations/001_init.sql"),
-                "PRAGMA user_version = 1;",
-                "COMMIT;",
+        for (idx, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            let next = idx + 1;
+            conn.execute_batch(&format!(
+                "BEGIN; {sql} PRAGMA user_version = {next}; COMMIT;"
             ))?;
         }
 
@@ -44,8 +47,17 @@ impl Store {
     }
 
     pub fn save(&mut self, entry: &[MimeData]) -> Result<()> {
+        let Some(main) = entry.first() else {
+            return Ok(());
+        };
         let txn = self.conn.transaction()?;
-        txn.execute("INSERT INTO entries DEFAULT VALUES", [])?;
+
+        let hash = blake3::hash(&main.bytes);
+        // let hash = hash.as_bytes().as_slice();
+
+        txn.execute("DELETE FROM entries WHERE hash = ?1", [hash.as_bytes()])?;
+        txn.execute("INSERT INTO entries (hash) VALUES (?1)", [hash.as_bytes()])?;
+
         let entry_id = txn.last_insert_rowid();
 
         for data in entry {
