@@ -96,4 +96,21 @@ impl Store {
 
         Ok(summaries)
     }
+
+    pub fn load(&self, id: i64) -> Result<Vec<MimeData>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT mime, bytes FROM mime_data WHERE entry_id = ?1")?;
+
+        let entry = stmt
+            .query_map([id], |row| {
+                Ok(MimeData {
+                    mime: row.get(0)?,
+                    bytes: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(entry)
+    }
 }
