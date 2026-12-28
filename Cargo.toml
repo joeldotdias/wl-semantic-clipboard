@@ -3,6 +3,10 @@ name = "wl-semantic-clipboard"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "wlsc"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1.0.105"
 blake3 = "1.8.9"
