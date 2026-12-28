@@ -10,6 +10,14 @@ pub struct Store {
     conn: Connection,
 }
 
+pub struct EntrySummary {
+    pub id: i64,
+    pub mime: String,
+    /// the first 400 bytes only for text preview
+    pub text_prefix: Option<Vec<u8>>,
+    pub len: i64,
+}
+
 impl Store {
     pub fn open() -> Result<Self> {
         let dir = dirs::data_dir()
@@ -49,5 +57,43 @@ impl Store {
 
         txn.commit()?;
         Ok(())
+    }
+
+    pub fn list(&self, limit: u32) -> Result<Vec<EntrySummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id,
+                d.mime,
+                CASE WHEN d.mime LIKE 'text/%' OR d.mime = 'UTF8_STRING'
+                     THEN substr(d.bytes, 1, 400)
+                END,
+                length(d.bytes)
+         FROM entries e
+         JOIN mime_data d ON d.rowid = (
+             SELECT rowid FROM mime_data
+             WHERE entry_id = e.id
+             ORDER BY CASE
+                 WHEN mime IN ('text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain') THEN 0
+                 WHEN mime = 'text/uri-list' THEN 1
+                 WHEN mime LIKE 'image/%' THEN 2
+                 ELSE 3
+             END
+             LIMIT 1
+         )
+         ORDER BY e.id DESC
+         LIMIT ?1",
+        )?;
+
+        let summaries = stmt
+            .query_map([limit], |row| {
+                Ok(EntrySummary {
+                    id: row.get(0)?,
+                    mime: row.get(1)?,
+                    text_prefix: row.get(2)?,
+                    len: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(summaries)
     }
 }
