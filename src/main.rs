@@ -1,4 +1,8 @@
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    os::unix::process::CommandExt,
+    process::{self, Stdio},
+};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -29,19 +33,40 @@ enum Command {
     },
 
     /// Put a saved entry back on the clipboard
-    Copy { id: i64 },
+    Copy {
+        id: i64,
+
+        /// stay attached while serving clipboard
+        #[arg(short, long)]
+        foreground: bool,
+    },
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Daemon => wayland::watch(),
         Command::List { limit } => list(limit),
-        Command::Copy { id } => {
-            let entry = Store::open()?.load(id)?;
-            anyhow::ensure!(!entry.is_empty(), "no entry with id {id}");
-            serve::serve(entry)
-        }
+        Command::Copy { id, foreground } => copy(id, foreground),
     }
+}
+
+fn copy(id: i64, foreground: bool) -> Result<()> {
+    let entry = Store::open()?.load(id)?;
+    anyhow::ensure!(!entry.is_empty(), "no entry with id {id}");
+
+    if foreground {
+        return serve::serve(entry);
+    }
+
+    process::Command::new(std::env::current_exe()?)
+        .args(["copy", "--foreground", &id.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+
+    Ok(())
 }
 
 fn list(limit: u32) -> Result<()> {
