@@ -5,7 +5,10 @@ description = "Semantic search for wl-semantic-clipboard"
 readme = "README.md"
 authors = [{ name = "joeldotdias", email = "joeldias0204@gmail.com" }]
 requires-python = ">=3.14"
-dependencies = ["pydantic>=2.14.4"]
+dependencies = [
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4",
+]
 
 [project.scripts]
 semantic = "semantic:main"
