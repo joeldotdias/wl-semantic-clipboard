@@ -1,0 +1,22 @@
+[project]
+name = "semantic"
+version = "0.1.0"
+description = "Semantic search for wl-semantic-clipboard"
+readme = "README.md"
+authors = [{ name = "joeldotdias", email = "joeldias0204@gmail.com" }]
+requires-python = ">=3.14"
+dependencies = ["pydantic>=2.14.4"]
+
+[project.scripts]
+semantic = "semantic:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest>=9.2.0", "ruff>=0.17.8", "ty>=1.5.0"]
+
+[tool.ruff.lint]
+# who on earth thought of specifying lint groups like this
+extend-select = ["I", "UP", "B", "SIM"]
