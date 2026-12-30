@@ -3,14 +3,20 @@ use std::{
     os::fd::{AsFd, BorrowedFd},
     sync::mpsc,
     thread,
+    time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use rustix::{
+    event::{PollFd, PollFlags, poll},
+    fs::Timespec,
+};
 use wayland_client::Connection;
 
 use crate::store::Store;
 
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Transfer {
     pub mime: String,
@@ -65,6 +71,36 @@ fn collect(transfers: Vec<Transfer>) -> Vec<MimeData> {
 }
 
 fn read(Transfer { mime, reader }: Transfer) -> Option<MimeData> {
+    match read_limited(reader) {
+        Ok(bytes) => Some(MimeData { mime, bytes }),
+        Err(err) => {
+            eprintln!("couldn't read {mime}: {err:#}");
+            None
+        }
+    }
+}
+
+fn read_limited(mut reader: io::PipeReader) -> Result<Vec<u8>> {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut buf = Vec::new();
+    let mut chunk = [0; 8192];
+
+    loop {
+        let remaining = Timespec::try_from(deadline.saturating_duration_since(Instant::now()))?;
+        let mut fds = [PollFd::new(&reader, PollFlags::IN)];
+        ensure!(poll(&mut fds, Some(&remaining))? > 0, "timed out");
+
+        let len = reader.read(&mut chunk)?;
+        if len == 0 {
+            return Ok(buf);
+        }
+
+        buf.extend_from_slice(&chunk[..len]);
+        ensure!(buf.len() <= MAX_BYTES, "larger then {MAX_BYTES} bytes");
+    }
+}
+
+/* fn read(Transfer { mime, reader }: Transfer) -> Option<MimeData> {
     let mut buf = Vec::new();
 
     match reader.take(MAX_BYTES + 1).read_to_end(&mut buf) {
@@ -74,4 +110,4 @@ fn read(Transfer { mime, reader }: Transfer) -> Option<MimeData> {
     }
 
     None
-}
+} */

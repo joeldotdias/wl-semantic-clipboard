@@ -576,6 +576,7 @@ dependencies = [
  "clap",
  "dirs",
  "rusqlite",
+ "rustix",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
