@@ -1,9 +1,11 @@
 import math
 import sys
+from contextlib import closing
+from itertools import batched
 
+from semantic import store
 from semantic.config import load_config
 from semantic.embed import embed
-from semantic.history import db_path, load_text_entries
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -16,17 +18,13 @@ def main() -> None:
         sys.exit("usage: semantic <query>")
 
     config = load_config().embeddings
-    entries = load_text_entries(db_path())[:200]
-    texts = [entry.text[:2000] for entry in entries]
 
-    vectors = embed(config, [f"search_document: {text}" for text in texts])
-    [target] = embed(config, [f"search_query: {query}"])
+    with closing(store.connect(store.data_dir())) as conn:
+        for batch in batched(store.pending(conn, config.model), 32, strict=False):
+            texts = [f"search_document: {entry.text[:2000]}" for entry in batch]
+            store.save(conn, config.model, list(batch), embed(config, texts))
 
-    ranked = sorted(
-        zip(texts, vectors, strict=True),
-        key=lambda pair: cosine(target, pair[1]),
-        reverse=True,
-    )
-
-    for text, vector in ranked[:5]:
-        print(f"{cosine(target, vector):.3f} {' '.join(text.split())[:80]}")
+        [target] = embed(config, [f"search_query: {query}"])
+        for match in store.search(conn, config.model, target):
+            preview = " ".join(match.text.split())[:80]
+            print(f"{match.id}\t{1 - match.distance:.3f} {preview}")
